@@ -20,6 +20,7 @@ use core::cell::RefCell;
 use core::fmt;
 use core::hint::black_box;
 use rig::{fold, pass, row};
+#[cfg(not(feature = "smp"))]
 use riscv_semihosting::hprintln;
 use rusty_rtos_demo_core::pins::{pins, Digest, Pin};
 use rusty_rtos_demo_core::runner::{Runner, Shared, Verdict};
