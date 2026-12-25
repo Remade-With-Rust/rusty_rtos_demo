@@ -345,17 +345,14 @@ impl<W: fmt::Write> LineTrace<W> {
 
     /// The ` #<exits>` column, for a side-by-side conformance session.
     ///
-    /// Out of line because `format_args!` builds an `Arguments` on the
-    /// stack, and inlining that here put it in the frame of every line
-    /// the trace writes -- for a column that is off unless somebody has
-    /// asked for it.
+    /// Out of line because the column is off unless somebody has asked for
+    /// it, and every line the trace writes would carry the frame.
     #[cold]
     #[inline(never)]
     fn end_line_with_exits(&mut self) {
-        let exits = self.exits;
-        if self.out.write_fmt(format_args!(" #{exits}\n")).is_err() {
-            self.failed = true;
-        }
+        self.raw(" #");
+        self.num(self.exits);
+        self.raw("\n");
     }
 }
 
