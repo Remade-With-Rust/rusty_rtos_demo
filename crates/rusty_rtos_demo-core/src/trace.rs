@@ -221,7 +221,19 @@ impl<W: fmt::Write> LineTrace<W> {
         // At most ten two-digit groups in a `u64`.
         let mut groups = [0u8; 10];
         let mut at = groups.len();
-        let mut v = value;
+
+        // Only a value past 32 bits is divided at 64: on a 32-bit chip that is
+        // a call to `__udivdi3` a group, and `portMAX_DELAY` is the only thing
+        // a trace prints that is that big.
+        let mut wide = value;
+        while wide > u64::from(u32::MAX) {
+            at = at.saturating_sub(1);
+            if let Some(slot) = groups.get_mut(at) {
+                *slot = u8::try_from(wide % 100).unwrap_or(0);
+            }
+            wide /= 100;
+        }
+        let mut v = u32::try_from(wide).unwrap_or(u32::MAX);
 
         while v >= 100 {
             // Saturating on purpose: `wrapping_sub` here measured +179,576 on
