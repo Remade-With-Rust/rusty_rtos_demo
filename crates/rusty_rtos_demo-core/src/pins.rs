@@ -153,6 +153,12 @@ impl Digest {
         }
     }
 
+    /// One byte of FNV-1a/64.
+    #[inline(always)]
+    const fn fold(hash: u64, byte: u8) -> u64 {
+        (hash ^ byte as u64).wrapping_mul(0x100_0000_01b3)
+    }
+
     /// The digest of everything written so far.
     #[must_use]
     pub const fn hash(&self) -> u64 {
@@ -180,9 +186,13 @@ impl fmt::Write for Digest {
         // and the byte counter is just the length, known before the loop.
         // Same FNV-1a over the same bytes, same count.
         let mut hash = self.hash;
-        for byte in s.as_bytes() {
-            hash ^= u64::from(*byte);
-            hash = hash.wrapping_mul(0x100_0000_01b3);
+        let mut rest = s.as_bytes();
+        while let [a, b, c, d, tail @ ..] = rest {
+            hash = Self::fold(Self::fold(Self::fold(Self::fold(hash, *a), *b), *c), *d);
+            rest = tail;
+        }
+        for byte in rest {
+            hash = Self::fold(hash, *byte);
         }
         self.hash = hash;
         self.bytes = self.bytes.wrapping_add(s.len());
