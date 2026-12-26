@@ -293,11 +293,14 @@ impl<W: fmt::Write> Runner<'_, W> {
         // The core holding the scheduler suspended, if any.
         let mut holder: Option<u8> = None;
         let mut turn: u64 = 0;
+        // One pair of borrows for the whole run, as `run_one_core` has: only
+        // an `async` body needs the cells free, and no two-core run has one.
+        let mut k = self.kernel.borrow_mut();
+        let mut s = self.shared.borrow_mut();
         'run: loop {
             let c = (turn & 1) as u8;
             let skipped = holder.is_some_and(|h| h != c);
             if DEBUG_TURNS.load(Ordering::Relaxed) {
-                let mut k = self.kernel.borrow_mut();
                 let n0 = k.name_of(k.current_on(0)).ok();
                 let n1 = k.name_of(k.current_on(1)).ok();
                 let lock = holder.map_or(-1, i32::from);
@@ -313,21 +316,17 @@ impl<W: fmt::Write> Runner<'_, W> {
                 );
             }
             if !skipped {
-                let mut k = self.kernel.borrow_mut();
                 k.port().set_core(c);
                 if pending & (1 << c) != 0 {
                     pending &= !(1 << c);
                     k.switch_context();
                 }
-                drop(k);
                 loop {
                     let Some(next) = left.checked_sub(1) else {
                         runaway = true;
                         break 'run;
                     };
                     left = next;
-                    let mut k = self.kernel.borrow_mut();
-                    k.port().set_core(c);
                     // A line the task owes -- one the C prints on the far side
                     // of a switch inside its last call (`traceTIMER_COMMAND_SEND`
                     // after a send that readied the daemon) -- comes first, and
@@ -336,7 +335,6 @@ impl<W: fmt::Write> Runner<'_, W> {
                     let task = k.current();
                     let index = task.index() as usize;
                     let before = k.port().exits();
-                    let mut s = self.shared.borrow_mut();
                     let Some(body) = self.bodies.get_mut(index) else {
                         break 'run;
                     };
@@ -357,7 +355,6 @@ impl<W: fmt::Write> Runner<'_, W> {
                         // No async bodies in the two-core corpus.
                         Stepped::Poll => Step::Finish(false),
                     };
-                    drop(s);
                     if let Step::Finish(verdict) = step {
                         pass = verdict;
                         break 'run;
@@ -386,7 +383,6 @@ impl<W: fmt::Write> Runner<'_, W> {
             }
             turn = turn.wrapping_add(1);
             if turn % TURNS_PER_TICK == 0 {
-                let mut k = self.kernel.borrow_mut();
                 k.port().set_core(0);
                 k.port().set_isr(true);
                 if k.increment_tick() {
@@ -401,6 +397,8 @@ impl<W: fmt::Write> Runner<'_, W> {
                 k.port().set_isr(false);
             }
         }
+        drop(k);
+        drop(s);
         self.verdict(step_limit.wrapping_sub(left), pass, runaway)
     }
 }
