@@ -283,8 +283,16 @@ impl<W: fmt::Write> TickHook<SimKernel<W>> for TickIsr {
                 intqueue::Isr::tick(kernel);
                 *kernel.tick_hook()
             }
-            Self::QueueSet(isr) => Self::QueueSet(isr.tick(kernel)),
-            Self::ApiSweep(isr) => Self::ApiSweep(isr.tick(kernel)),
+            // These two also work on the kernel's own copy, and are small enough
+            // to come back by value.
+            Self::QueueSet(_) => match qset::Isr::tick(kernel) {
+                Some(isr) => Self::QueueSet(isr),
+                None => *kernel.tick_hook(),
+            },
+            Self::ApiSweep(_) => match apisweep::Isr::tick(kernel) {
+                Some(isr) => Self::ApiSweep(isr),
+                None => *kernel.tick_hook(),
+            },
             Self::MessageBufferAmp(_) => self,
         }
     }

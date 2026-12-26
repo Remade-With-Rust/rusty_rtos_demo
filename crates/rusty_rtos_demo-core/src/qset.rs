@@ -222,7 +222,7 @@ impl Isr {
     }
 
     /// `vQueueSetAccessQueueSetFromISR`, one call per tick.
-    pub(crate) fn tick<W: fmt::Write>(self, k: &mut SimKernel<W>) -> Self {
+    pub(crate) fn tick<W: fmt::Write>(k: &mut SimKernel<W>) -> Option<Self> {
         let ready = with_isr(k, |i| {
             if !i.setup_complete {
                 return false;
@@ -242,7 +242,7 @@ impl Isr {
             Self::receive_from_set(k);
             Self::send_to_set(k);
         }
-        with_isr(k, |i| *i).unwrap_or(self)
+        with_isr(k, |i| *i)
     }
 }
 
