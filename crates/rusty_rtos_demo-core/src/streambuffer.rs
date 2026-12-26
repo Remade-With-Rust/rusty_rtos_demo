@@ -270,6 +270,12 @@ pub struct Isr {
 }
 
 impl Isr {
+    /// Whether [`Isr::tick`] would do anything: with no buffer installed it
+    /// only starts the string again, once.
+    pub(crate) fn wants_tick(&self) -> bool {
+        self.buffer != StreamBufferHandle::NULL || self.next_char != 0
+    }
+
     pub(crate) fn tick<W: fmt::Write>(mut self, k: &mut SimKernel<W>) -> Self {
         if self.buffer == StreamBufferHandle::NULL {
             // The C's `else` arm: start the string again next time.
@@ -379,8 +385,6 @@ pub struct NonBlockingReceiver {
     buffer: StreamBufferHandle,
     /// `xNextChar`, the index into `pc54ByteString` already received.
     next_char: usize,
-    /// `cRxString`.
-    rx: [u8; RX_STRING],
     /// `xNonBlockingReceiveError`. A local of the C's `for(;;)`, so it is
     /// set once and never cleared: one bad compare stops the counter for
     /// the rest of the run.
@@ -392,7 +396,6 @@ impl Default for NonBlockingReceiver {
         Self {
             buffer: StreamBufferHandle::NULL,
             next_char: 0,
-            rx: [0; RX_STRING],
             error: false,
         }
     }
@@ -400,13 +403,13 @@ impl Default for NonBlockingReceiver {
 
 impl NonBlockingReceiver {
     fn step<W: fmt::Write>(&mut self, k: &mut SimKernel<W>, s: &mut State) -> Step {
+        // `cRxString`. Nothing outlives the pass, so it is not kept in the body.
         let mut rx = [0_u8; RX_STRING];
         // xStreamBufferReceive( ..., sizeof( cRxString ), sbDONT_BLOCK );
         let received = match k.stream_buffer_receive(self.buffer, &mut rx, DONT_BLOCK) {
             Ok(Wait::Ready(count)) => count,
             Ok(Wait::Blocked) | Err(_) => return Step::Continue,
         };
-        self.rx = rx;
         if received == 0 {
             return Step::Continue;
         }
@@ -419,7 +422,7 @@ impl NonBlockingReceiver {
         if self.next_char.saturating_add(to_test) > PC54.len() {
             to_test = PC54.len().saturating_sub(self.next_char);
             let want = PC54.get(self.next_char..self.next_char.saturating_add(to_test));
-            if want != self.rx.get(..to_test) {
+            if want != rx.get(..to_test) {
                 self.error = true;
             }
             self.next_char = 0;
@@ -430,9 +433,7 @@ impl NonBlockingReceiver {
         }
 
         let want = PC54.get(self.next_char..self.next_char.saturating_add(to_test));
-        let got = self
-            .rx
-            .get(start_index..start_index.saturating_add(to_test));
+        let got = rx.get(start_index..start_index.saturating_add(to_test));
         if want != got {
             self.error = true;
         }
@@ -616,8 +617,7 @@ impl EchoServer {
             //                    xReceivedLength, portMAX_DELAY );
             _ => {
                 let len = self.received_len.min(self.received.len());
-                let echoed = self.received;
-                let payload = echoed.get(..len).unwrap_or(&[]);
+                let payload = self.received.get(..len).unwrap_or(&[]);
                 match k.stream_buffer_send(pair.server, payload, SimKernel::<W>::MAX_DELAY) {
                     Ok(Wait::Ready(_)) | Err(_) => self.pc = 8,
                     Ok(Wait::Blocked) => {}
@@ -724,8 +724,7 @@ impl EchoClient {
             // to itself until something is sent.
             4 => {
                 let len = self.send_length.min(BUFFER_BYTES);
-                let payload = self.to_send;
-                let slice = payload.get(..len).unwrap_or(&[]);
+                let slice = self.to_send.get(..len).unwrap_or(&[]);
                 match k.stream_buffer_send(pair.client, slice, CLIENT_SEND_WAIT) {
                     Ok(Wait::Ready(sent)) => {
                         if sent != 0 {
@@ -789,9 +788,8 @@ impl EchoClient {
             // ux = xStreamBufferSend( xTempStreamBuffer, pcStringToSend, 1,
             //                         sbDONT_BLOCK );  configASSERT( ux == 1 );
             9 => {
-                let payload = self.to_send;
                 if let Ok(Wait::Ready(sent)) =
-                    k.stream_buffer_send(self.temp, &payload[..1], DONT_BLOCK)
+                    k.stream_buffer_send(self.temp, &self.to_send[..1], DONT_BLOCK)
                 {
                     s.expect(sent == 1);
                 }
@@ -800,9 +798,8 @@ impl EchoClient {
             // ux = xStreamBufferSend( ... 1 ... );  configASSERT( ux == 0 );
             // The buffer holds one byte and already has it.
             10 => {
-                let payload = self.to_send;
                 if let Ok(Wait::Ready(sent)) =
-                    k.stream_buffer_send(self.temp, &payload[..1], DONT_BLOCK)
+                    k.stream_buffer_send(self.temp, &self.to_send[..1], DONT_BLOCK)
                 {
                     s.expect(sent == 0);
                 }
@@ -838,9 +835,8 @@ impl EchoClient {
             // ux = xStreamBufferSend( ... 2 ... );  configASSERT( ux == 1 );
             // Two bytes into a one-byte buffer takes one.
             13 => {
-                let payload = self.to_send;
                 if let Ok(Wait::Ready(sent)) =
-                    k.stream_buffer_send(self.temp, &payload[..2], DONT_BLOCK)
+                    k.stream_buffer_send(self.temp, &self.to_send[..2], DONT_BLOCK)
                 {
                     s.expect(sent == 1);
                 }

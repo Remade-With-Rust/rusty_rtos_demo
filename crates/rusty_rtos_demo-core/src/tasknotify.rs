@@ -221,6 +221,11 @@ impl Isr {
         self.deferred.push(timer, callback);
     }
 
+    /// Whether [`Isr::tick`] would do anything: not until the timer exists.
+    pub(crate) fn wants_tick(&self) -> bool {
+        self.timer != TimerHandle::NULL
+    }
+
     pub(crate) fn tick<W: fmt::Write>(mut self, k: &mut SimKernel<W>) -> Self {
         // The task runs its own tests before creating the timer that gives
         // the notification from here, so until that timer exists this does

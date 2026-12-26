@@ -44,6 +44,6 @@ nobody runs is not a gate, and a hand-written list is how one gets
 forgotten.
 
 Both read the **same** pin table, `rusty_rtos_demo_core::pins`, which the
-host's `tests/conformance.rs` reads too. Three copies of seventeen rows of
+host's `tests/conformance.rs` reads too. Three copies of twenty-five rows of
 hex would drift, and a cell that silently disagrees with the host is worse
 than no cell.

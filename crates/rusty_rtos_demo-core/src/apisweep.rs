@@ -117,7 +117,7 @@ impl Default for Isr {
 
 impl Isr {
     /// `vApiSweepAccessFromISR`.
-    pub(crate) fn tick<W: fmt::Write>(self, k: &mut SimKernel<W>) -> Self {
+    pub(crate) fn tick<W: fmt::Write>(k: &mut SimKernel<W>) -> Option<Self> {
         let send = with_isr(k, |i| {
             if !i.ready {
                 return None;
@@ -136,7 +136,7 @@ impl Isr {
             // To the FRONT, which is the call under test.
             let _ = k.queue_send_to_front_from_isr(queue, value);
         }
-        with_isr(k, |i| *i).unwrap_or(self)
+        with_isr(k, |i| *i)
     }
 }
 

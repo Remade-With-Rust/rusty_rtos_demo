@@ -129,10 +129,20 @@ pub type SimKernel<W> = Kernel<
     clippy::large_enum_variant,
     reason = "IntQueue's two 200-byte logs are the C's own ucNormallyEmptyReceivedValues               and ucNormallyFullReceivedValues, and both halves of that scenario write               them -- so they have to live in the arm the tick hook owns. Boxing is not               available to a no_std crate without alloc, and 400 bytes of static is a               price a firmware cell can pay."
 )]
+#[repr(u8)]
 pub enum TickIsr {
     /// No interrupt half — the scenario has none, or none is installed.
     #[default]
     None,
+    /// `MessageBufferAMP`'s replaced `sbSEND_COMPLETED`. It has no tick
+    /// half at all — the seam it uses is the send, not the timer.
+    MessageBufferAmp(mbamp::Isr),
+    /// `vPeriodicStreamBufferProcessing`.
+    StreamBuffer(streambuffer::Isr),
+    /// `xNotifyTaskFromISR`, and the two timer callbacks with it.
+    TaskNotify(tasknotify::Isr),
+    /// `vQueueSetAccessQueueSetFromISR`.
+    QueueSet(qset::Isr),
     /// `vQueueOverwritePeriodicISRDemo`.
     QueueOverwrite(qoverwrite::Isr),
     /// `vQueueSetPollingInterruptAccess`.
@@ -141,23 +151,14 @@ pub enum TickIsr {
     IntSem(intsem::Isr),
     /// `vBasicStreamBufferSendFromISR`.
     StreamBufferInterrupt(sbint::Isr),
-    /// `vPeriodicStreamBufferProcessing`.
-    StreamBuffer(streambuffer::Isr),
-    /// `xNotifyTaskFromISR`, and the two timer callbacks with it.
-    TaskNotify(tasknotify::Isr),
     /// `vTimerPeriodicISRTests`, and the four timer callbacks with it.
     TimerDemo(timerdemo::Isr),
     /// `vPeriodicEventGroupsProcessing`.
     EventGroups(eventgroups::Isr),
     /// `IntQueue`'s two timer handlers, run first-then-second per tick.
     IntQueue(intqueue::Isr),
-    /// `vQueueSetAccessQueueSetFromISR`.
-    QueueSet(qset::Isr),
     /// `vApiSweepAccessFromISR`.
     ApiSweep(apisweep::Isr),
-    /// `MessageBufferAMP`'s replaced `sbSEND_COMPLETED`. It has no tick
-    /// half at all — the seam it uses is the send, not the timer.
-    MessageBufferAmp(mbamp::Isr),
 }
 
 /// Timer callbacks the daemon has fired and not yet run, on two cores.
@@ -219,6 +220,20 @@ impl Deferred {
 }
 
 impl TickIsr {
+    /// Whether an interrupt half that starts idle has anything to do yet: the
+    /// echo trigger's until its buffer exists, `TaskNotify`'s until its timer
+    /// does, `QueueSet`'s until its set does. Each is the first test its own
+    /// `tick` makes, and `tick` returns itself unchanged when it fails.
+    #[inline(always)]
+    fn armed(&self) -> bool {
+        match self {
+            Self::StreamBuffer(isr) => isr.wants_tick(),
+            Self::TaskNotify(isr) => isr.wants_tick(),
+            Self::QueueSet(isr) => isr.setup_complete,
+            _ => true,
+        }
+    }
+
     /// One step of a deferred timer callback, if one is due (two cores).
     /// `true` when it ran one.
     #[cfg_attr(not(feature = "smp"), allow(dead_code))]
@@ -262,22 +277,41 @@ impl<W: fmt::Write> TickHook<SimKernel<W>> for TickIsr {
             Self::TaskNotify(isr) => Self::TaskNotify(isr.tick(kernel)),
             Self::TimerDemo(isr) => Self::TimerDemo(isr.tick(kernel)),
             Self::EventGroups(isr) => Self::EventGroups(isr.tick(kernel)),
-            Self::IntQueue(isr) => Self::IntQueue(isr.tick(kernel)),
-            Self::QueueSet(isr) => Self::QueueSet(isr.tick(kernel)),
-            Self::ApiSweep(isr) => Self::ApiSweep(isr.tick(kernel)),
+            // In place, and the kernel's copy handed back: this arm is the
+            // enum's largest, and `isr.tick(..)` moved it four times a tick.
+            Self::IntQueue(_) => {
+                intqueue::Isr::tick(kernel);
+                *kernel.tick_hook()
+            }
+            // These two also work on the kernel's own copy, and are small enough
+            // to come back by value.
+            Self::QueueSet(_) => match qset::Isr::tick(kernel) {
+                Some(isr) => Self::QueueSet(isr),
+                None => *kernel.tick_hook(),
+            },
+            Self::ApiSweep(_) => match apisweep::Isr::tick(kernel) {
+                Some(isr) => Self::ApiSweep(isr),
+                None => *kernel.tick_hook(),
+            },
             Self::MessageBufferAmp(_) => self,
         }
     }
 
-    /// `None` hands `self` back untouched. Saying so spares the kernel
-    /// copying this enum -- the size of its largest arm -- out and back on
-    /// every tick of a scenario with no interrupt half.
+    /// Whether [`TickIsr::tick`] would change or do anything. Saying no spares
+    /// the kernel copying this enum -- the size of its largest arm -- out and
+    /// back on that tick, whether the scenario has no interrupt half, has one
+    /// that hangs off a send, or has one still waiting for its object.
     ///
-    /// `MessageBufferAmp` is untouched too and is NOT named: the enum's tag
-    /// is a niche, so two arms cost a decode of it on every tick of every
-    /// scenario that does have an interrupt half, and one arm is a compare.
+    /// The enum's own tag (`repr(u8)`) and the order of its arms are what make
+    /// this two range compares: the arms that can decline come first. Decoded
+    /// from a niche and through a jump table it cost the scenarios that have no
+    /// interrupt half 7 instructions a tick.
     fn wants_tick(&self) -> bool {
-        !matches!(self, Self::None)
+        match self {
+            Self::None | Self::MessageBufferAmp(_) => false,
+            Self::StreamBuffer(_) | Self::TaskNotify(_) | Self::QueueSet(_) => self.armed(),
+            _ => true,
+        }
     }
 
     /// `PendedFunction_t`: what the daemon task runs on behalf of an
@@ -342,8 +376,13 @@ pub(crate) enum Stepped {
     Poll,
     /// It took a step.
     Ran(Step),
-    /// It took a step, and left a task for the runner to adopt.
-    Spawned(Step),
+    /// It took a step, goes on, and left a task for the runner to adopt.
+    ///
+    /// It carries no [`Step`]: a body that ended the scenario left nothing
+    /// anybody will run. That keeps this enum one byte whose first three
+    /// values are `Step`'s own, so `Ran` costs nothing to build and
+    /// [`Body::step`] can JUMP to the body instead of calling it.
+    Spawned,
 }
 
 /// What one step of a task body reports back to the runner.
@@ -527,6 +566,11 @@ impl Shared {
 /// It is not `Copy`, and cannot be: [`Body::Async`] holds a pinned
 /// borrow of a future, and a future is exactly the thing that must not be
 /// duplicated. Nothing needed it to be.
+///
+/// `repr(u8)` gives it a tag of its own. Left to the compiler the tag hid in
+/// a niche of one arm's own enum, and every step paid a compare and a
+/// subtraction to decode it before the jump table could be indexed.
+#[repr(u8)]
 pub enum Body<'a> {
     /// A task body written as an `async fn` (mission plan, K2.2).
     ///
@@ -623,6 +667,15 @@ impl fmt::Debug for Body<'_> {
     }
 }
 
+/// What a body that can create a task reports: whether it just did.
+fn spawned(stepped: Step, s: &Shared) -> Stepped {
+    if s.spawn.is_some() && stepped == Step::Continue {
+        Stepped::Spawned
+    } else {
+        Stepped::Ran(stepped)
+    }
+}
+
 impl Body<'_> {
     /// Poll an `async` body once. Kept apart from [`Body::step`] because it
     /// must *not* be handed the kernel: the future borrows the same
@@ -661,27 +714,15 @@ impl Body<'_> {
             // a run is going, so the only one asked whether it did.
             Self::Death(b) => {
                 let stepped = b.step(k, s);
-                return if s.spawn.is_some() {
-                    Stepped::Spawned(stepped)
-                } else {
-                    Stepped::Ran(stepped)
-                };
+                return spawned(stepped, s);
             }
             Self::StreamBuffer(b) => {
                 let stepped = b.step(k, s);
-                return if s.spawn.is_some() {
-                    Stepped::Spawned(stepped)
-                } else {
-                    Stepped::Ran(stepped)
-                };
+                return spawned(stepped, s);
             }
             Self::MessageBuffer(b) => {
                 let stepped = b.step(k, s);
-                return if s.spawn.is_some() {
-                    Stepped::Spawned(stepped)
-                } else {
-                    Stepped::Ran(stepped)
-                };
+                return spawned(stepped, s);
             }
             Self::IntQueue(b) => b.step(k, s),
             Self::QueueSet(b) => b.step(k, s),
@@ -1091,7 +1132,8 @@ impl<'a, W: fmt::Write> Runner<'a, W> {
             // must be polled with no borrow outstanding. `step` says which
             // ones those are, out of the dispatch it was making anyway.
             let step = match body.step(&mut k, &mut s) {
-                Stepped::Ran(step) | Stepped::Spawned(step) => step,
+                Stepped::Ran(step) => step,
+                Stepped::Spawned => Step::Continue,
                 Stepped::Poll => {
                     drop(s);
                     drop(k);
@@ -1178,8 +1220,6 @@ impl<'a, W: fmt::Write> Runner<'a, W> {
             // of an increment and a compare. `steps` is recovered at the end
             // for the verdict.
             let mut left = step_limit;
-            // Whether the step just taken made no kernel call, and so cannot
-            // have left the kernel anything to settle. See [`Stepped::Quiet`].
             loop {
                 let Some(next) = left.checked_sub(1) else {
                     runaway = true;
@@ -1200,13 +1240,13 @@ impl<'a, W: fmt::Write> Runner<'a, W> {
                         // The handle the creator left behind; this is the
                         // only path by which `bodies` gains an entry after
                         // the run started.
-                        Stepped::Spawned(stepped) => {
+                        Stepped::Spawned => {
                             if let Some((task, spawned)) = s.spawn.take() {
                                 if let Some(slot) = bodies.get_mut(task.index() as usize) {
                                     *slot = spawned.into_body();
                                 }
                             }
-                            stepped
+                            Step::Continue
                         }
                         // A future: it reaches the kernel through the cell
                         // this loop is holding, so let go and poll it.

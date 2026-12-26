@@ -218,10 +218,56 @@ impl<W: fmt::Write> LineTrace<W> {
     /// brought the body with it.)
     #[inline(always)]
     fn num(&mut self, value: u64) {
+        // Every tick of a pinned run, every ordinal, priority and length is
+        // below ten thousand: two groups at most, and no scratch to hold them.
+        match u32::try_from(value) {
+            Ok(v @ 0..=99) => self.lead(v),
+            Ok(v @ 100..=9_999) => {
+                self.lead(v / 100);
+                self.pair(v % 100);
+            }
+            _ => self.num_long(value),
+        }
+    }
+
+    /// A number's first group: one character below ten, which is what keeps
+    /// it from picking up a leading zero. `v` is below a hundred.
+    #[inline(always)]
+    fn lead(&mut self, v: u32) {
+        if v < 10 {
+            let at = (v as usize).saturating_mul(2).saturating_add(1);
+            self.raw(PAIRS.get(at..at.saturating_add(1)).unwrap_or("0"));
+        } else {
+            self.pair(v);
+        }
+    }
+
+    /// Two digits of a number, `v` being below a hundred.
+    #[inline(always)]
+    fn pair(&mut self, v: u32) {
+        let at = usize::from(v as u8).saturating_mul(2);
+        self.raw(PAIRS.get(at..at.saturating_add(2)).unwrap_or("00"));
+    }
+
+    /// [`LineTrace::num`] for ten thousand and up.
+    #[inline(never)]
+    fn num_long(&mut self, value: u64) {
         // At most ten two-digit groups in a `u64`.
         let mut groups = [0u8; 10];
         let mut at = groups.len();
-        let mut v = value;
+
+        // Only a value past 32 bits is divided at 64: on a 32-bit chip that is
+        // a call to `__udivdi3` a group, and `portMAX_DELAY` is the only thing
+        // a trace prints that is that big.
+        let mut wide = value;
+        while wide > u64::from(u32::MAX) {
+            at = at.saturating_sub(1);
+            if let Some(slot) = groups.get_mut(at) {
+                *slot = u8::try_from(wide % 100).unwrap_or(0);
+            }
+            wide /= 100;
+        }
+        let mut v = u32::try_from(wide).unwrap_or(u32::MAX);
 
         while v >= 100 {
             // Saturating on purpose: `wrapping_sub` here measured +179,576 on
@@ -234,22 +280,9 @@ impl<W: fmt::Write> LineTrace<W> {
             v /= 100;
         }
 
-        // The leading group is one character below ten, which is what keeps a
-        // number from picking up a leading zero.
-        let lead = usize::try_from(v).unwrap_or(0).saturating_mul(2);
-        if v < 10 {
-            self.raw(
-                PAIRS
-                    .get(lead.saturating_add(1)..lead.saturating_add(2))
-                    .unwrap_or("0"),
-            );
-        } else {
-            self.raw(PAIRS.get(lead..lead.saturating_add(2)).unwrap_or("00"));
-        }
-
+        self.lead(v);
         for group in groups.get(at..).unwrap_or(&[]) {
-            let g = usize::from(*group).saturating_mul(2);
-            self.raw(PAIRS.get(g..g.saturating_add(2)).unwrap_or("00"));
+            self.pair(u32::from(*group));
         }
     }
 
@@ -333,17 +366,14 @@ impl<W: fmt::Write> LineTrace<W> {
 
     /// The ` #<exits>` column, for a side-by-side conformance session.
     ///
-    /// Out of line because `format_args!` builds an `Arguments` on the
-    /// stack, and inlining that here put it in the frame of every line
-    /// the trace writes -- for a column that is off unless somebody has
-    /// asked for it.
+    /// Out of line because the column is off unless somebody has asked for
+    /// it, and every line the trace writes would carry the frame.
     #[cold]
     #[inline(never)]
     fn end_line_with_exits(&mut self) {
-        let exits = self.exits;
-        if self.out.write_fmt(format_args!(" #{exits}\n")).is_err() {
-            self.failed = true;
-        }
+        self.raw(" #");
+        self.num(self.exits);
+        self.raw("\n");
     }
 }
 

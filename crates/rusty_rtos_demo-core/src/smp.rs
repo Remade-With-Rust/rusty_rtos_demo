@@ -126,12 +126,22 @@ impl SmpPort {
         self.in_isr.set(yes);
     }
 
-    /// Whether `core` asked to switch itself since the last call.
-    fn take_own(&self, core: u8) -> bool {
-        let bit = 1u8 << core;
+    /// Whether the core with this `bit` asked to switch itself since the last
+    /// call. The runner asks every step and the answer is almost always no,
+    /// so nothing is written back unless there is something to clear.
+    fn take_own(&self, bit: u8) -> bool {
         let own = self.own.get();
+        if own & bit == 0 {
+            return false;
+        }
         self.own.set(own & !bit);
-        own & bit != 0
+        true
+    }
+
+    /// The low word of [`SmpPort::exits`]: enough to see whether one step
+    /// left a section, and one load on a 32-bit chip.
+    fn exits_low(&self) -> u32 {
+        self.exits.get() as u32
     }
 
     fn nesting_of(&self) -> &Cell<u32> {
@@ -281,7 +291,7 @@ impl IdleSmp {
 pub static DEBUG_TURNS: AtomicBool = AtomicBool::new(false);
 
 /// Ticks per turn: one tick a round.
-const TURNS_PER_TICK: u64 = 2;
+const TURNS_PER_TICK: usize = 2;
 
 impl<W: fmt::Write> Runner<'_, W> {
     /// [`Runner::run`] on two cores, under the two-core contract.
@@ -292,12 +302,17 @@ impl<W: fmt::Write> Runner<'_, W> {
         let mut pending: u8 = 0;
         // The core holding the scheduler suspended, if any.
         let mut holder: Option<u8> = None;
-        let mut turn: u64 = 0;
+        let mut turn: usize = 0;
+        // One pair of borrows for the whole run, as `run_one_core` has: only
+        // an `async` body needs the cells free, and no two-core run has one.
+        let mut k = self.kernel.borrow_mut();
+        let mut s = self.shared.borrow_mut();
         'run: loop {
             let c = (turn & 1) as u8;
+            // This core's bit in the switch masks.
+            let bit = 1u8 << c;
             let skipped = holder.is_some_and(|h| h != c);
             if DEBUG_TURNS.load(Ordering::Relaxed) {
-                let mut k = self.kernel.borrow_mut();
                 let n0 = k.name_of(k.current_on(0)).ok();
                 let n1 = k.name_of(k.current_on(1)).ok();
                 let lock = holder.map_or(-1, i32::from);
@@ -313,21 +328,17 @@ impl<W: fmt::Write> Runner<'_, W> {
                 );
             }
             if !skipped {
-                let mut k = self.kernel.borrow_mut();
                 k.port().set_core(c);
-                if pending & (1 << c) != 0 {
-                    pending &= !(1 << c);
+                if pending & bit != 0 {
+                    pending &= !bit;
                     k.switch_context();
                 }
-                drop(k);
                 loop {
                     let Some(next) = left.checked_sub(1) else {
                         runaway = true;
                         break 'run;
                     };
                     left = next;
-                    let mut k = self.kernel.borrow_mut();
-                    k.port().set_core(c);
                     // A line the task owes -- one the C prints on the far side
                     // of a switch inside its last call (`traceTIMER_COMMAND_SEND`
                     // after a send that readied the daemon) -- comes first, and
@@ -335,8 +346,7 @@ impl<W: fmt::Write> Runner<'_, W> {
                     while k.resume_pending() {}
                     let task = k.current();
                     let index = task.index() as usize;
-                    let before = k.port().exits();
-                    let mut s = self.shared.borrow_mut();
+                    let before = k.port().exits_low();
                     let Some(body) = self.bodies.get_mut(index) else {
                         break 'run;
                     };
@@ -346,18 +356,17 @@ impl<W: fmt::Write> Runner<'_, W> {
                     let internal_yield = matches!(body, Body::Timer(t) if t.at_yield_within_api());
                     let step = match body.step(&mut k, &mut s) {
                         Stepped::Ran(step) => step,
-                        Stepped::Spawned(step) => {
+                        Stepped::Spawned => {
                             if let Some((t, spawned)) = s.spawn.take() {
                                 if let Some(slot) = self.bodies.get_mut(t.index() as usize) {
                                     *slot = spawned.into_body();
                                 }
                             }
-                            step
+                            Step::Continue
                         }
                         // No async bodies in the two-core corpus.
                         Stepped::Poll => Step::Finish(false),
                     };
-                    drop(s);
                     if let Step::Finish(verdict) = step {
                         pass = verdict;
                         break 'run;
@@ -365,14 +374,9 @@ impl<W: fmt::Write> Runner<'_, W> {
                     pending |= k.take_core_yields();
                     // An interrupt's yield waits for the core's next turn.
                     pending |= k.port().take_isr();
-                    holder = if k.scheduler_suspended() != 0 {
-                        Some(c)
-                    } else {
-                        None
-                    };
-                    let made = k.port().exits() > before && !internal_yield;
+                    let made = k.port().exits_low() != before && !internal_yield;
                     let mut ended = made || idle_pass;
-                    if k.port().take_own(c) {
+                    if k.port().take_own(bit) {
                         k.switch_context();
                         pending |= k.take_core_yields();
                         if k.current() != task {
@@ -383,10 +387,12 @@ impl<W: fmt::Write> Runner<'_, W> {
                         break;
                     }
                 }
+                // Asked once, of the state the turn left: nothing between
+                // two of its steps looks.
+                holder = (k.scheduler_suspended() != 0).then_some(c);
             }
             turn = turn.wrapping_add(1);
             if turn % TURNS_PER_TICK == 0 {
-                let mut k = self.kernel.borrow_mut();
                 k.port().set_core(0);
                 k.port().set_isr(true);
                 if k.increment_tick() {
@@ -394,13 +400,15 @@ impl<W: fmt::Write> Runner<'_, W> {
                 }
                 pending |= k.take_core_yields();
                 // A yield the tick asked of core 0 through the port.
-                if k.port().take_own(0) {
+                if k.port().take_own(1) {
                     pending |= 1;
                 }
                 pending |= k.port().take_isr();
                 k.port().set_isr(false);
             }
         }
+        drop(k);
+        drop(s);
         self.verdict(step_limit.wrapping_sub(left), pass, runaway)
     }
 }

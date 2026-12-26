@@ -11,6 +11,7 @@
 //! One `step` per C statement; each `pc` arm names the line it stands for.
 
 use core::fmt;
+use core::sync::atomic::{Ordering, compiler_fence};
 
 use rusty_rtos_core::error::Result;
 use rusty_rtos_core::handle::QueueHandle;
@@ -106,22 +107,42 @@ impl Body {
         // times, writes and reads the same word in the same order, and ends
         // at the same count.
         match self.pc {
-            3 => loop {
-                if let Some(cell) = s.shared.get_mut(self.shared) {
-                    *cell = self.counter;
-                }
-                if s.shared.get(self.shared).copied() != Some(self.counter) {
-                    self.error = true;
-                }
-                if self.counter >= self.expected {
-                    self.pc = 4;
-                    break;
-                }
-                self.counter = self.counter.wrapping_add(1);
-            },
+            3 => self.count(s),
             _ => self.step_cycle(k, s),
         }
         Step::Continue
+    }
+
+    /// The counting loop, out of line so the runner's own loop, which this
+    /// body is dispatched into, does not carry its registers.
+    #[inline(never)]
+    fn count(&mut self, s: &mut State) {
+        if let Some(cell) = s.shared.get_mut(self.shared) {
+            // The word is found once and the count rides in a local;
+            // the write and the read back stay real. The C's variable
+            // is `volatile`; the fence, which costs no instruction,
+            // is what keeps the compiler from answering the
+            // comparison itself and dropping the loop the scenario
+            // is made of.
+            let mut counter = self.counter;
+            let last = self.expected;
+            let mut wrong = false;
+            loop {
+                *cell = counter;
+                wrong |= *cell != counter;
+                compiler_fence(Ordering::SeqCst);
+                if counter >= last {
+                    break;
+                }
+                counter = counter.wrapping_add(1);
+            }
+            self.counter = counter;
+            self.error |= wrong;
+        } else {
+            self.error = true;
+            self.counter = self.counter.max(self.expected);
+        }
+        self.pc = 4;
     }
 
     /// The states either side of the counting loop, which run once per
