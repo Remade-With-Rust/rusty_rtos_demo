@@ -45,11 +45,12 @@ fn place(scenario: Scenario) -> usize {
 
 #[test]
 fn all_is_every_scenario_once() {
-    let mut seen = [0_u32; COUNT];
-    for scenario in Scenario::all() {
-        seen[place(*scenario)] += 1;
-    }
-    let wrong: Vec<usize> = (0..COUNT).filter(|&at| seen[at] != 1).collect();
+    assert!(
+        Scenario::all().iter().all(|s| place(*s) < COUNT),
+        "raise COUNT"
+    );
+    let listed = |at: usize| Scenario::all().iter().filter(|s| place(**s) == at).count();
+    let wrong: Vec<usize> = (0..COUNT).filter(|&at| listed(at) != 1).collect();
     assert!(
         wrong.is_empty(),
         "not listed exactly once, by `place`: {wrong:?}"
