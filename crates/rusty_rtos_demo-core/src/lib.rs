@@ -41,10 +41,13 @@
 //! | [`streambuffer`] | `StreamBufferDemo.c` | the whole stream-buffer face: two echo pairs, the head-and-tail tests, trigger levels |
 //! | [`tasknotify`] | `TaskNotify.c` | every notification method, and a notify to a suspended task |
 //! | [`timerdemo`] | `TimerDemo.c` | software timers, checked against the tick they fire on |
-//!
 //! | [`eventgroups`] | `EventGroupsDemo.c` | event bits, a rendezvous, and the deferred-interrupt path |
 //! | [`mbamp`] | `MessageBufferAMP.c` | message buffers across a replaced send-completed seam |
 //! | [`death`] | `death.c` | tasks created and deleted while the scheduler runs |
+//! | [`messagebuffer`] | `MessageBufferDemo.c` | message buffers: two echo pairs, a non-blocking pair, the size edges |
+//! | [`intqueue`] | `IntQueue.c` | two queues shared by six tasks and two interrupt handlers |
+//! | [`qset`] | `QueueSet.c` | three queues in one set, written by a task and an interrupt |
+//! | [`apisweep`] | ours | six public kernel calls that no demo file reaches |
 //!
 //! Plus [`pollq_typed`] and [`pollq_async`], which are `PollQ` rewritten
 //! against the Rust face and as `async fn` bodies, and diffed against
@@ -246,11 +249,15 @@ impl Scenario {
     }
 
     /// Every scenario, for a runner that wants to sweep the corpus.
+    ///
+    /// A list cannot be made to fail to compile when the enum grows, so
+    /// `tests/scenarios.rs` holds it to the enum.
     #[must_use]
     pub const fn all() -> &'static [Self] {
         &[
             Self::Dynamic,
             Self::AbortDelay,
+            Self::Death,
             Self::PollQ,
             Self::BlockQ,
             Self::SemTest,
@@ -264,10 +271,14 @@ impl Scenario {
             Self::IntSem,
             Self::SbInt,
             Self::StreamBuffer,
+            Self::MessageBuffer,
             Self::TaskNotify,
             Self::TimerDemo,
             Self::EventGroups,
             Self::MbAmp,
+            Self::IntQueue,
+            Self::QueueSet,
+            Self::ApiSweep,
             Self::PollQTyped,
             Self::PollQAsync,
         ]
