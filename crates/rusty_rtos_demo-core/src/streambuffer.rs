@@ -616,8 +616,7 @@ impl EchoServer {
             //                    xReceivedLength, portMAX_DELAY );
             _ => {
                 let len = self.received_len.min(self.received.len());
-                let echoed = self.received;
-                let payload = echoed.get(..len).unwrap_or(&[]);
+                let payload = self.received.get(..len).unwrap_or(&[]);
                 match k.stream_buffer_send(pair.server, payload, SimKernel::<W>::MAX_DELAY) {
                     Ok(Wait::Ready(_)) | Err(_) => self.pc = 8,
                     Ok(Wait::Blocked) => {}
@@ -724,8 +723,7 @@ impl EchoClient {
             // to itself until something is sent.
             4 => {
                 let len = self.send_length.min(BUFFER_BYTES);
-                let payload = self.to_send;
-                let slice = payload.get(..len).unwrap_or(&[]);
+                let slice = self.to_send.get(..len).unwrap_or(&[]);
                 match k.stream_buffer_send(pair.client, slice, CLIENT_SEND_WAIT) {
                     Ok(Wait::Ready(sent)) => {
                         if sent != 0 {
@@ -789,9 +787,8 @@ impl EchoClient {
             // ux = xStreamBufferSend( xTempStreamBuffer, pcStringToSend, 1,
             //                         sbDONT_BLOCK );  configASSERT( ux == 1 );
             9 => {
-                let payload = self.to_send;
                 if let Ok(Wait::Ready(sent)) =
-                    k.stream_buffer_send(self.temp, &payload[..1], DONT_BLOCK)
+                    k.stream_buffer_send(self.temp, &self.to_send[..1], DONT_BLOCK)
                 {
                     s.expect(sent == 1);
                 }
@@ -800,9 +797,8 @@ impl EchoClient {
             // ux = xStreamBufferSend( ... 1 ... );  configASSERT( ux == 0 );
             // The buffer holds one byte and already has it.
             10 => {
-                let payload = self.to_send;
                 if let Ok(Wait::Ready(sent)) =
-                    k.stream_buffer_send(self.temp, &payload[..1], DONT_BLOCK)
+                    k.stream_buffer_send(self.temp, &self.to_send[..1], DONT_BLOCK)
                 {
                     s.expect(sent == 0);
                 }
@@ -838,9 +834,8 @@ impl EchoClient {
             // ux = xStreamBufferSend( ... 2 ... );  configASSERT( ux == 1 );
             // Two bytes into a one-byte buffer takes one.
             13 => {
-                let payload = self.to_send;
                 if let Ok(Wait::Ready(sent)) =
-                    k.stream_buffer_send(self.temp, &payload[..2], DONT_BLOCK)
+                    k.stream_buffer_send(self.temp, &self.to_send[..2], DONT_BLOCK)
                 {
                     s.expect(sent == 1);
                 }

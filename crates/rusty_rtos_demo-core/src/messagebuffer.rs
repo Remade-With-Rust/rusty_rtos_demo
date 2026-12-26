@@ -534,8 +534,7 @@ impl EchoServer {
             //                     xReceivedLength, portMAX_DELAY );
             9 => {
                 let len = self.received_len.min(self.received.len());
-                let echoed = self.received;
-                let payload = echoed.get(..len).unwrap_or(&[]);
+                let payload = self.received.get(..len).unwrap_or(&[]);
                 match k.stream_buffer_send(pair.server, payload, SimKernel::<W>::MAX_DELAY) {
                     Ok(Wait::Ready(_)) | Err(_) => self.pc = 10,
                     Ok(Wait::Blocked) => {}
@@ -659,15 +658,13 @@ impl EchoClient {
             // xMessageBufferReceive( xEchoServerBuffer, pcStringReceived,
             //                        xSendLength, portMAX_DELAY );
             _ => {
-                let mut into = self.received;
                 let window = self.send_length.min(BUFFER_BYTES);
-                let Some(slot) = into.get_mut(..window) else {
+                let Some(slot) = self.received.get_mut(..window) else {
                     self.pc = 3;
                     return Step::Continue;
                 };
                 match k.stream_buffer_receive(pair.server, slot, SimKernel::<W>::MAX_DELAY) {
                     Ok(Wait::Ready(count)) => {
-                        self.received = into;
                         // configASSERT( strcmp( pcStringToSend,
                         //                       pcStringReceived ) == 0 );
                         let sent = self.to_send.get(..self.send_length).unwrap_or(&[]);
