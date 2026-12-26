@@ -379,8 +379,6 @@ pub struct NonBlockingReceiver {
     buffer: StreamBufferHandle,
     /// `xNextChar`, the index into `pc54ByteString` already received.
     next_char: usize,
-    /// `cRxString`.
-    rx: [u8; RX_STRING],
     /// `xNonBlockingReceiveError`. A local of the C's `for(;;)`, so it is
     /// set once and never cleared: one bad compare stops the counter for
     /// the rest of the run.
@@ -392,7 +390,6 @@ impl Default for NonBlockingReceiver {
         Self {
             buffer: StreamBufferHandle::NULL,
             next_char: 0,
-            rx: [0; RX_STRING],
             error: false,
         }
     }
@@ -400,13 +397,13 @@ impl Default for NonBlockingReceiver {
 
 impl NonBlockingReceiver {
     fn step<W: fmt::Write>(&mut self, k: &mut SimKernel<W>, s: &mut State) -> Step {
+        // `cRxString`. Nothing outlives the pass, so it is not kept in the body.
         let mut rx = [0_u8; RX_STRING];
         // xStreamBufferReceive( ..., sizeof( cRxString ), sbDONT_BLOCK );
         let received = match k.stream_buffer_receive(self.buffer, &mut rx, DONT_BLOCK) {
             Ok(Wait::Ready(count)) => count,
             Ok(Wait::Blocked) | Err(_) => return Step::Continue,
         };
-        self.rx = rx;
         if received == 0 {
             return Step::Continue;
         }
@@ -419,7 +416,7 @@ impl NonBlockingReceiver {
         if self.next_char.saturating_add(to_test) > PC54.len() {
             to_test = PC54.len().saturating_sub(self.next_char);
             let want = PC54.get(self.next_char..self.next_char.saturating_add(to_test));
-            if want != self.rx.get(..to_test) {
+            if want != rx.get(..to_test) {
                 self.error = true;
             }
             self.next_char = 0;
@@ -430,9 +427,7 @@ impl NonBlockingReceiver {
         }
 
         let want = PC54.get(self.next_char..self.next_char.saturating_add(to_test));
-        let got = self
-            .rx
-            .get(start_index..start_index.saturating_add(to_test));
+        let got = rx.get(start_index..start_index.saturating_add(to_test));
         if want != got {
             self.error = true;
         }
