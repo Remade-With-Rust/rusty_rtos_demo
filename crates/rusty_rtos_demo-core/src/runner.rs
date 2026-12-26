@@ -527,6 +527,11 @@ impl Shared {
 /// It is not `Copy`, and cannot be: [`Body::Async`] holds a pinned
 /// borrow of a future, and a future is exactly the thing that must not be
 /// duplicated. Nothing needed it to be.
+///
+/// `repr(u8)` gives it a tag of its own. Left to the compiler the tag hid in
+/// a niche of one arm's own enum, and every step paid a compare and a
+/// subtraction to decode it before the jump table could be indexed.
+#[repr(u8)]
 pub enum Body<'a> {
     /// A task body written as an `async fn` (mission plan, K2.2).
     ///
