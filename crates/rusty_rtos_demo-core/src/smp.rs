@@ -346,13 +346,13 @@ impl<W: fmt::Write> Runner<'_, W> {
                     let internal_yield = matches!(body, Body::Timer(t) if t.at_yield_within_api());
                     let step = match body.step(&mut k, &mut s) {
                         Stepped::Ran(step) => step,
-                        Stepped::Spawned(step) => {
+                        Stepped::Spawned => {
                             if let Some((t, spawned)) = s.spawn.take() {
                                 if let Some(slot) = self.bodies.get_mut(t.index() as usize) {
                                     *slot = spawned.into_body();
                                 }
                             }
-                            step
+                            Step::Continue
                         }
                         // No async bodies in the two-core corpus.
                         Stepped::Poll => Step::Finish(false),

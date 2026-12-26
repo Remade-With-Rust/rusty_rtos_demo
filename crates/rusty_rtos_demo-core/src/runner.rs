@@ -342,8 +342,13 @@ pub(crate) enum Stepped {
     Poll,
     /// It took a step.
     Ran(Step),
-    /// It took a step, and left a task for the runner to adopt.
-    Spawned(Step),
+    /// It took a step, goes on, and left a task for the runner to adopt.
+    ///
+    /// It carries no [`Step`]: a body that ended the scenario left nothing
+    /// anybody will run. That keeps this enum one byte whose first three
+    /// values are `Step`'s own, so `Ran` costs nothing to build and
+    /// [`Body::step`] can JUMP to the body instead of calling it.
+    Spawned,
 }
 
 /// What one step of a task body reports back to the runner.
@@ -628,6 +633,15 @@ impl fmt::Debug for Body<'_> {
     }
 }
 
+/// What a body that can create a task reports: whether it just did.
+fn spawned(stepped: Step, s: &Shared) -> Stepped {
+    if s.spawn.is_some() && stepped == Step::Continue {
+        Stepped::Spawned
+    } else {
+        Stepped::Ran(stepped)
+    }
+}
+
 impl Body<'_> {
     /// Poll an `async` body once. Kept apart from [`Body::step`] because it
     /// must *not* be handed the kernel: the future borrows the same
@@ -666,27 +680,15 @@ impl Body<'_> {
             // a run is going, so the only one asked whether it did.
             Self::Death(b) => {
                 let stepped = b.step(k, s);
-                return if s.spawn.is_some() {
-                    Stepped::Spawned(stepped)
-                } else {
-                    Stepped::Ran(stepped)
-                };
+                return spawned(stepped, s);
             }
             Self::StreamBuffer(b) => {
                 let stepped = b.step(k, s);
-                return if s.spawn.is_some() {
-                    Stepped::Spawned(stepped)
-                } else {
-                    Stepped::Ran(stepped)
-                };
+                return spawned(stepped, s);
             }
             Self::MessageBuffer(b) => {
                 let stepped = b.step(k, s);
-                return if s.spawn.is_some() {
-                    Stepped::Spawned(stepped)
-                } else {
-                    Stepped::Ran(stepped)
-                };
+                return spawned(stepped, s);
             }
             Self::IntQueue(b) => b.step(k, s),
             Self::QueueSet(b) => b.step(k, s),
@@ -1096,7 +1098,8 @@ impl<'a, W: fmt::Write> Runner<'a, W> {
             // must be polled with no borrow outstanding. `step` says which
             // ones those are, out of the dispatch it was making anyway.
             let step = match body.step(&mut k, &mut s) {
-                Stepped::Ran(step) | Stepped::Spawned(step) => step,
+                Stepped::Ran(step) => step,
+                Stepped::Spawned => Step::Continue,
                 Stepped::Poll => {
                     drop(s);
                     drop(k);
@@ -1205,13 +1208,13 @@ impl<'a, W: fmt::Write> Runner<'a, W> {
                         // The handle the creator left behind; this is the
                         // only path by which `bodies` gains an entry after
                         // the run started.
-                        Stepped::Spawned(stepped) => {
+                        Stepped::Spawned => {
                             if let Some((task, spawned)) = s.spawn.take() {
                                 if let Some(slot) = bodies.get_mut(task.index() as usize) {
                                     *slot = spawned.into_body();
                                 }
                             }
-                            stepped
+                            Step::Continue
                         }
                         // A future: it reaches the kernel through the cell
                         // this loop is holding, so let go and poll it.
