@@ -45,6 +45,13 @@ walks `Scenario::all()` and has 26 names to look up now instead of 21.
 
 Each commit body lists every row it moved, in both directions.
 
+**These percentages are for the pinned lengths.** No row passes 10,000 ticks, and
+`2d3a451` makes a number of five digits or more dearer. An independent review
+added long runs: PollQ at 200,000 ticks 171,004,640 -> 188,237,097 (+10.1 %) and
+dynamic at 40,000 ticks 387,432,394 -> 401,630,116 (+3.7 %) for that commit alone.
+Over the whole branch both are still down: 215,200,079 -> 187,038,427 (-13.1 %)
+and 448,428,597 -> 399,705,964 (-10.9 %).
+
 Tried and refused, with the number that refused it:
 
 | idea | what it cost |
