@@ -14,15 +14,16 @@ event. Identical means identical. `#![forbid(unsafe_code)]`.
 This is the package that turns "our scheduler behaves like FreeRTOS" from a
 claim into a diff.
 
-- **The corpus**: **22 scenarios** identical to the C kernel's own trace at
-  the pinned length (`kairos conform --all`), of which **18 run byte-identically
-  on four architectures** — host, ARMv7-M, RV32 and Xtensa LX7, the last on
-  silicon. The host runs all 18 for **3,600,000 ticks**, an hour at the
-  oracle's own tick rate.
+- **The corpus**: **25 scenarios** identical to the C kernel's own trace at
+  the pinned length (`tests/conformance.rs`), and the same 25 **on four
+  architectures** — host, ARMv7-M, RV32 and Xtensa LX7, the last on silicon.
+  Both emulators and the S3 also run all 25 for **3,600,000 ticks**, an hour at
+  the oracle's own tick rate.
 - **Why state machines**: a task here owns no stack, which is what lets the same
   corpus run on a part with no context-switch port at all.
 
-**Known gaps.** `IntQueue` is out of scope for a signal-driven host port.
+**Known gaps.** `PollQ-async`, the twenty-sixth, runs on the host only: its
+bodies are futures the caller has to pin. No ESP32-C6 has run the corpus yet.
 
 ## Conformance
 

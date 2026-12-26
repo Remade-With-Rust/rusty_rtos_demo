@@ -50,11 +50,9 @@ never placed and espflash refuses the image.
 
 ## When it first runs
 
-Expect `AbortDelay` to fail the hour, as it does on both emulators — it
-reaches the full 3,600,000 ticks and its check task declines to pass, and it
-is bisected to a boundary between 220,000 and 221,000 ticks on RV32
-(`docs/LEDGER.md`). A third architecture agreeing would be useful evidence
-that the cause is the scenario rather than the target.
+Expect **25 of 25**, at the pinned length and at the hour, as on both emulators
+and on the S3. `AbortDelay` once failed the hour on the emulators; it passes
+there now, so a failure of any row here would be news about this part.
 
 Put the numbers in `docs/LEDGER.md` with a date, and replace the status
 banner above.

@@ -1220,8 +1220,6 @@ impl<'a, W: fmt::Write> Runner<'a, W> {
             // of an increment and a compare. `steps` is recovered at the end
             // for the verdict.
             let mut left = step_limit;
-            // Whether the step just taken made no kernel call, and so cannot
-            // have left the kernel anything to settle. See [`Stepped::Quiet`].
             loop {
                 let Some(next) = left.checked_sub(1) else {
                     runaway = true;

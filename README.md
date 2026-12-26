@@ -14,21 +14,23 @@ The conformance corpus for Kairos. FreeRTOS's own demo task files remade as
 Rust state machines, run beside the C kernel compiled from pinned sources, both
 sides emitting a trace line per kernel event. Identical means identical.
 
-- **The corpus**: **22 scenarios** identical to the C kernel's own trace on the
-  host (`kairos conform --all`), and the same corpus runs on **four
-  architectures** — host, ARMv7-M, RV32 and Xtensa LX7, the last on silicon.
-  On the two emulators it is **25 of 25**, and every row is identical field for
-  field between them. The host runs 18 of them for **3,600,000 ticks**, an hour
-  at the oracle's own tick rate.
+- **The corpus**: **25 scenarios** identical to the C kernel's own trace on the
+  host at the pinned lengths (`tests/conformance.rs`), and **all 26** at 100,000
+  ticks (`kairos conform --all --ticks 100000 --w32`, 2026-10-04, 18,542,585
+  lines). The same corpus runs on **four architectures** — host, ARMv7-M, RV32
+  and Xtensa LX7, the last on silicon. On the two emulators and on the S3 it is
+  **25 of 25**, at the pinned length and for **3,600,000 ticks**, an hour at the
+  oracle's own tick rate, and every row is identical field for field between
+  them.
 - **The method**: each scenario is a state machine because a task here owns no
   stack, which is what lets the same corpus run on a part with no context-switch
   port at all. The sim contract (`ORACLES.md`) fixes the tick, the exits and the
   yields on both sides so a single early tick moves every later line.
 
-**Known gaps.** `IntQueue` is out of scope for a signal-driven host port.
-`AbortDelay` is 1,945 of 2,549 lines and the next line is a contract question
-rather than a kernel one — the C harness keys a queue's trace ordinal on its
-malloc address.
+**Known gaps.** No ESP32-C6 has run the corpus yet. `PollQ-async` runs on the
+host only: its bodies are futures the caller has to pin, so it is a test of its
+own and not a row of the table the chips read. `IntQueue` and `AbortDelay`, once
+listed here, are both identical and pinned.
 
 `StreamBufferDemo` used to diverge on both emulators and **no longer does**
 (2026-09-21). The cause was in the scenario, not the kernel: the echo client's
@@ -60,8 +62,7 @@ flashed" means no chip has run it.
 
 | | |
 |---|---|
-| scenarios identical to the C kernel, on the host | **22** |
-| ticks per scenario | 2,000 pinned · verified again at **100,000** |
+| scenarios identical to the C kernel, on the host | **25** pinned at 2,000 ticks (`death` at 4,000) · **26 of 26** at **100,000** (2026-10-04) |
 | on each emulator, Cortex-M3 and RV32 | **25 of 25**, identical field for field |
 | soak, both emulators | **RV32 25/25 · M3 25/25**, identical field for field (≈11.5 min each, run concurrently — a contended wall, not a timing) |
 | soak, **on silicon** | **25/25** at 3,600,000 ticks on a XIAO ESP32-S3 — every row identical to both emulator hours (2026-09-23) |
@@ -129,7 +130,7 @@ identical to FreeRTOS. The table is in the kernel's README.
 
 | target | corpus |
 |---|---|
-| host (x86-64 Windows, Linux) | ✅ **22 identical to the C kernel** |
+| host (x86-64 Windows, Linux) | ✅ **25/25** pinned, **26/26** at 100,000 ticks |
 | `thumbv7m-none-eabi` | ✅ **25/25**, QEMU `mps2-an385` |
 | `riscv32imac-unknown-none-elf` | ✅ **25/25**, QEMU `virt` |
 | `xtensa-esp32s3-none-elf` | ✅ **25/25 on silicon**, 2026-09-23 |
