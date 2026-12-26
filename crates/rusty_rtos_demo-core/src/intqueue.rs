@@ -279,11 +279,14 @@ impl Isr {
     /// Both handlers, first then second — the order the C harness is wired
     /// to match.
     ///
+    /// It works on the state the kernel holds, never on a copy: the task half
+    /// writes the same logs, and the caller hands back what the hook holds.
+    ///
     /// `taskENTER_CRITICAL_FROM_ISR` is deliberately NOT modelled as a
     /// charged section: on the Posix port `xPortSetInterruptMask` and
     /// `vPortClearInterruptMask` are both no-ops and neither touches the
     /// exit counter, so charging here would put a tick where the C has none.
-    pub(crate) fn tick<W: fmt::Write>(self, k: &mut SimKernel<W>) -> Self {
+    pub(crate) fn tick<W: fmt::Write>(k: &mut SimKernel<W>) {
         // xFirstTimerHandler
         let first = with_isr(k, |i| {
             i.first_operation = i.first_operation.wrapping_add(1);
@@ -317,10 +320,6 @@ impl Isr {
             Self::full_tx(k);
             Self::full_tx(k);
         }
-
-        // Every mutation went through the hook IN PLACE, so the copy this
-        // was handed is stale by now; hand back what the hook holds.
-        with_isr(k, |i| *i).unwrap_or(self)
     }
 }
 

@@ -277,7 +277,12 @@ impl<W: fmt::Write> TickHook<SimKernel<W>> for TickIsr {
             Self::TaskNotify(isr) => Self::TaskNotify(isr.tick(kernel)),
             Self::TimerDemo(isr) => Self::TimerDemo(isr.tick(kernel)),
             Self::EventGroups(isr) => Self::EventGroups(isr.tick(kernel)),
-            Self::IntQueue(isr) => Self::IntQueue(isr.tick(kernel)),
+            // In place, and the kernel's copy handed back: this arm is the
+            // enum's largest, and `isr.tick(..)` moved it four times a tick.
+            Self::IntQueue(_) => {
+                intqueue::Isr::tick(kernel);
+                *kernel.tick_hook()
+            }
             Self::QueueSet(isr) => Self::QueueSet(isr.tick(kernel)),
             Self::ApiSweep(isr) => Self::ApiSweep(isr.tick(kernel)),
             Self::MessageBufferAmp(_) => self,
