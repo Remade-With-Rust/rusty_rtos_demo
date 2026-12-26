@@ -129,10 +129,20 @@ pub type SimKernel<W> = Kernel<
     clippy::large_enum_variant,
     reason = "IntQueue's two 200-byte logs are the C's own ucNormallyEmptyReceivedValues               and ucNormallyFullReceivedValues, and both halves of that scenario write               them -- so they have to live in the arm the tick hook owns. Boxing is not               available to a no_std crate without alloc, and 400 bytes of static is a               price a firmware cell can pay."
 )]
+#[repr(u8)]
 pub enum TickIsr {
     /// No interrupt half — the scenario has none, or none is installed.
     #[default]
     None,
+    /// `MessageBufferAMP`'s replaced `sbSEND_COMPLETED`. It has no tick
+    /// half at all — the seam it uses is the send, not the timer.
+    MessageBufferAmp(mbamp::Isr),
+    /// `vPeriodicStreamBufferProcessing`.
+    StreamBuffer(streambuffer::Isr),
+    /// `xNotifyTaskFromISR`, and the two timer callbacks with it.
+    TaskNotify(tasknotify::Isr),
+    /// `vQueueSetAccessQueueSetFromISR`.
+    QueueSet(qset::Isr),
     /// `vQueueOverwritePeriodicISRDemo`.
     QueueOverwrite(qoverwrite::Isr),
     /// `vQueueSetPollingInterruptAccess`.
@@ -141,23 +151,14 @@ pub enum TickIsr {
     IntSem(intsem::Isr),
     /// `vBasicStreamBufferSendFromISR`.
     StreamBufferInterrupt(sbint::Isr),
-    /// `vPeriodicStreamBufferProcessing`.
-    StreamBuffer(streambuffer::Isr),
-    /// `xNotifyTaskFromISR`, and the two timer callbacks with it.
-    TaskNotify(tasknotify::Isr),
     /// `vTimerPeriodicISRTests`, and the four timer callbacks with it.
     TimerDemo(timerdemo::Isr),
     /// `vPeriodicEventGroupsProcessing`.
     EventGroups(eventgroups::Isr),
     /// `IntQueue`'s two timer handlers, run first-then-second per tick.
     IntQueue(intqueue::Isr),
-    /// `vQueueSetAccessQueueSetFromISR`.
-    QueueSet(qset::Isr),
     /// `vApiSweepAccessFromISR`.
     ApiSweep(apisweep::Isr),
-    /// `MessageBufferAMP`'s replaced `sbSEND_COMPLETED`. It has no tick
-    /// half at all — the seam it uses is the send, not the timer.
-    MessageBufferAmp(mbamp::Isr),
 }
 
 /// Timer callbacks the daemon has fired and not yet run, on two cores.
@@ -219,6 +220,20 @@ impl Deferred {
 }
 
 impl TickIsr {
+    /// Whether an interrupt half that starts idle has anything to do yet: the
+    /// echo trigger's until its buffer exists, `TaskNotify`'s until its timer
+    /// does, `QueueSet`'s until its set does. Each is the first test its own
+    /// `tick` makes, and `tick` returns itself unchanged when it fails.
+    #[inline(always)]
+    fn armed(&self) -> bool {
+        match self {
+            Self::StreamBuffer(isr) => isr.wants_tick(),
+            Self::TaskNotify(isr) => isr.wants_tick(),
+            Self::QueueSet(isr) => isr.setup_complete,
+            _ => true,
+        }
+    }
+
     /// One step of a deferred timer callback, if one is due (two cores).
     /// `true` when it ran one.
     #[cfg_attr(not(feature = "smp"), allow(dead_code))]
@@ -269,15 +284,21 @@ impl<W: fmt::Write> TickHook<SimKernel<W>> for TickIsr {
         }
     }
 
-    /// `None` hands `self` back untouched. Saying so spares the kernel
-    /// copying this enum -- the size of its largest arm -- out and back on
-    /// every tick of a scenario with no interrupt half.
+    /// Whether [`TickIsr::tick`] would change or do anything. Saying no spares
+    /// the kernel copying this enum -- the size of its largest arm -- out and
+    /// back on that tick, whether the scenario has no interrupt half, has one
+    /// that hangs off a send, or has one still waiting for its object.
     ///
-    /// `MessageBufferAmp` is untouched too and is NOT named: the enum's tag
-    /// is a niche, so two arms cost a decode of it on every tick of every
-    /// scenario that does have an interrupt half, and one arm is a compare.
+    /// The enum's own tag (`repr(u8)`) and the order of its arms are what make
+    /// this two range compares: the arms that can decline come first. Decoded
+    /// from a niche and through a jump table it cost the scenarios that have no
+    /// interrupt half 7 instructions a tick.
     fn wants_tick(&self) -> bool {
-        !matches!(self, Self::None)
+        match self {
+            Self::None | Self::MessageBufferAmp(_) => false,
+            Self::StreamBuffer(_) | Self::TaskNotify(_) | Self::QueueSet(_) => self.armed(),
+            _ => true,
+        }
     }
 
     /// `PendedFunction_t`: what the daemon task runs on behalf of an

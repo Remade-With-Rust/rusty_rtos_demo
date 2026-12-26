@@ -270,6 +270,12 @@ pub struct Isr {
 }
 
 impl Isr {
+    /// Whether [`Isr::tick`] would do anything: with no buffer installed it
+    /// only starts the string again, once.
+    pub(crate) fn wants_tick(&self) -> bool {
+        self.buffer != StreamBufferHandle::NULL || self.next_char != 0
+    }
+
     pub(crate) fn tick<W: fmt::Write>(mut self, k: &mut SimKernel<W>) -> Self {
         if self.buffer == StreamBufferHandle::NULL {
             // The C's `else` arm: start the string again next time.
